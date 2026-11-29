@@ -33,6 +33,7 @@ clip:
   trim_lead_seconds: 5        # cik sekundes rādīt pirms notikuma
   trim_tail_seconds: 20       # cik sekundes rādīt pēc notikuma
   max_concurrent_renders: 2   # cik klipu drīkst montēt vienlaikus (mazāk = mazāka CPU slodze)
+  keep_raw: false             # true = saglabā *_raw.ts, lai var --reedit pārrediģēt bez jauna ieraksta
   keep_files: true
   max_age_hours: 48           # klipus vecākus par šo izdzēš
   max_total_gb: 5             # kopējais 'clips' mapes limits
@@ -55,6 +56,17 @@ offline_check_seconds: 300   # cik bieži pārbaudīt, vai straumētājs sācis 
 montage:
   vertical: true
   layout: halves             # halves = kamera augšā, spēle apakšā; split = ar atstarpēm; full = viss kadrs
+  loudnorm: true             # normalizē skaņu (vienmērīgs skaļums visos klipos)
+  hook:                      # liels uzraksts klipa sākumā (skatītāja "āķis")
+    enabled: false
+    text: "UZGaidi beigās 👀"
+    seconds: 2.5             # cik ilgi redzams
+    font_size: 110
+    top: 380                 # augstums kadrā (no augšas, px no 1920)
+  progressbar:               # progresa josla apakšā (retention skill no TikTok)
+    enabled: false
+    height: 8
+    color: "white@0.75"
   split:
     cam: auto                # auto = seja tiek atrasta pati; katram straumētājam var norādīt savu cam: [...]
     cam_fallback: [0.0, 0.0, 0.22, 0.23]   # ja seju neatrod

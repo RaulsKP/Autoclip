@@ -35,6 +35,20 @@ Ja klipu ir par daudz, palielini `multiplier` vai `cooldown_seconds`.
 - Ja subtitri vai logo neizdodas, klips tik un tā tiek nosūtīts, un žurnālā ir brīdinājums.
 - Renderēšana aizņem apmēram vienu klipa garumu uz vidēja datora (vajag ~30–60 s).
 
+## Montāžas ekstras (montage config.yaml)
+- `loudnorm: true` - vienmērīgs skaļums visiem klipiem (TikTok/Shorts draudzīgs -14 LUFS).
+- `hook` - liels uzraksts klipa pirmajās sekundēs (piem. "UZGAIDI BEIGĀS"), ar izbalēšanu.
+- `progressbar` - progresa josla apakšā (skatītāji paliek līdz galam).
+- `clip.keep_raw: true` - saglabā neapstrādātu ierakstu (*_raw.ts).
+
+## Klipa pārrediģēšana (manuāli)
+Ja nepatīk, kā klips izskatās, nomaini montāžas iestatījumus config.yaml (subtitri, hook,
+progressbar, layout, cam) un pārrenderē bez jauna ieraksta:
+```bash
+python autoclip.py --reedit clips/twitch_kaicenat_1730000000_raw.ts
+```
+Jaunā versija nonāk Telegram ar parakstu "Pārrediģēts klips". Vajag `keep_raw: true`.
+
 ## Automātiskā GTA VI meklēšana (pēc izvēles)
 `config.yaml` → `discovery.twitch`: `enabled: true` + Twitch dev `client_id`/`client_secret`
 (https://dev.twitch.tv/console). Pievieno lielākos straumētājus kategorijā "Grand Theft Auto VI".

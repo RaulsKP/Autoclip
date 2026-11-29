@@ -37,6 +37,8 @@ _ap.add_argument("--test", nargs="+", metavar="PLATFORMA:VARDS",
                  help="testa režīms: ieraksta un uzreiz nosūta klipu, piem. --test twitch:kaicenat")
 _ap.add_argument("--cam-preview", nargs="+", metavar="PLATFORMA:VARDS",
                  help="nosūta uz Telegram kadru ar iezīmētu kameras apgabalu, piem. --cam-preview twitch:xqc vai --cam-preview all")
+_ap.add_argument("--reedit", nargs="+", metavar="KLIPS",
+                 help="pārrenderē esošu klipu ar pašreizējo konfigurāciju un nosūta uz Telegram, piem. --reedit clips/twitch_x_123_raw.ts")
 ARGS, _ = _ap.parse_known_args()
 CFG = yaml.safe_load(Path(ARGS.config).read_text(encoding="utf-8"))
 DET = CFG["detection"]
@@ -889,6 +891,11 @@ def make_subtitles(raw: Path, ass: Path, cam=None) -> bool:
     if disc_on:
         disc_end = ass_time(float(dc["seconds"])) if dc.get("seconds") else "9:59:59.00"
         events.append(f"Dialogue: 1,0:00:00.00,{disc_end},Disc,,0,0,0,,{disc_text}")
+    hk = MONT.get("hook", {}) or {}
+    if hk.get("enabled", False):
+        htext = str(hk.get("text", "UZGaidi beigās")).replace("{", "(").replace("}", ")")
+        hsec = max(0.5, float(hk.get("seconds", 2.5)))
+        events.append(f"Dialogue: 2,0:00:00.00,{ass_time(hsec)},Hook,,0,0,0,,{{\\fad(200,300)}}{htext}")
     if not events:
         return False
 
@@ -900,6 +907,8 @@ def make_subtitles(raw: Path, ass: Path, cam=None) -> bool:
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
         f"Style: Main,{sc.get('font', 'Arial')},{sc.get('font_size', 88)},&H00FFFFFF,&H00FFFFFF,"
         f"&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,8,60,60,{sub_margin},1\n"
+        f"Style: Hook,{sc.get('font', 'Arial')},{int(hk.get('font_size', 110))},&H00FFFFFF,&H00FFFFFF,"
+        f"&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,8,0,8,60,60,{int(hk.get('top', 380))},1\n"
         f"Style: Disc,{sc.get('font', 'Arial')},{dc.get('font_size', 34)},&H00FFFFFF,&H00FFFFFF,"
         f"&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,3,0,2,40,40,{disc_margin},1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -984,14 +993,22 @@ def render_vertical(raw: Path, out: Path, ass: Path | None, logo: Path | None, c
         chain.append(f"[{last}]subtitles={ass.name}[outv]")
     else:
         chain.append(f"[{last}]null[outv]")
+    final = "outv"
+    pb = MONT.get("progressbar", {}) or {}
+    if pb.get("enabled", False):
+        ph = int(pb.get("height", 8))
+        final = "outv2"
+        chain.append(f"[outv]drawbox=x=0:y=ih-{ph}:w='min(iw,iw*t/{max(dur, 1.0):.2f})':h={ph}:"
+                     f"color={pb.get('color', 'white@0.75')}:t=fill[{final}]")
+    af = ["-af", "loudnorm=I=-14:TP=-1.5:LRA=11"] if MONT.get("loudnorm", True) else []
     r = subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", *inputs,
-         "-filter_complex", ";".join(chain), "-map", "[outv]", "-map", "0:a?",
+         "-filter_complex", ";".join(chain), "-map", f"[{final}]", "-map", "0:a?",
          "-c:v", "libx264", "-preset", str(CLIP.get("preset", "faster")),
          "-crf", str(CLIP.get("crf", 20)),
          "-maxrate", f"{max_kbps}k", "-bufsize", f"{max_kbps * 2}k", "-profile:v", "high",
          "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+         "-c:a", "aac", "-b:a", "192k", *af, "-movflags", "+faststart",
          "-shortest", "-fs", "49000000", out.name],
         cwd=CLIPS,
     )
@@ -1157,7 +1174,9 @@ def make_and_send_clip(s: Streamer, t: float, recent: int, ratio: float, reason:
     listfile, raw = CLIPS / f"{stem}.txt", CLIPS / f"{stem}_raw.ts"
     ass, out = CLIPS / f"{stem}.ass", CLIPS / f"{stem}.mp4"
     vertical = MONT.get("vertical", True)
-    temp = [listfile, raw, ass, raw.with_suffix(".wav")]
+    temp = [listfile, ass, raw.with_suffix(".wav")]
+    if not CLIP.get("keep_raw", False):
+        temp.append(raw)
     score_text = ""
     _RENDER_SEM.acquire()
     try:
@@ -1183,7 +1202,8 @@ def make_and_send_clip(s: Streamer, t: float, recent: int, ratio: float, reason:
             has_subs = False
             cam = cam_for(s, raw)
             if (MONT.get("subtitles", {}).get("enabled", True)
-                    or MONT.get("disclaimer", {}).get("enabled", True)):
+                    or MONT.get("disclaimer", {}).get("enabled", True)
+                    or (MONT.get("hook", {}) or {}).get("enabled", False)):
                 try:
                     has_subs = make_subtitles(raw, ass, cam)
                 except Exception as e:
@@ -1533,6 +1553,56 @@ def cam_preview_mode():
         img.unlink(missing_ok=True)
 
 
+def reedit_mode():
+    """Pārrenderē norādītos klipus ar pašreizējo konfigurāciju un nosūta uz Telegram.
+    Lieto: maini montāžas iestatījumus config.yaml, tad
+    python autoclip.py --reedit clips/twitch_x_123_raw.ts"""
+    for item in ARGS.reedit:
+        p = Path(item)
+        if not p.is_absolute():
+            p = BASE / item
+        raw = p if p.suffix.lower() == ".ts" else p.with_name(p.stem + "_raw.ts")
+        if not raw.exists():
+            log(f"--reedit: nav faila {raw}")
+            continue
+        stem = raw.stem[:-4] if raw.stem.endswith("_raw") else raw.stem
+        plat, _, name = stem.partition("_")
+        s = next((x for x in STREAMERS if x.key == stem), Streamer(plat, name))
+        out, ass = CLIPS / f"{stem}_edit.mp4", CLIPS / f"{stem}_edit.ass"
+        temp = [ass, raw.with_suffix(".wav")]
+        log(f"Pārrediģēju {raw.name} -> {out.name}")
+        try:
+            has_subs = False
+            cam = cam_for(s, raw)
+            if (MONT.get("subtitles", {}).get("enabled", True)
+                    or MONT.get("disclaimer", {}).get("enabled", True)
+                    or (MONT.get("hook", {}) or {}).get("enabled", False)):
+                try:
+                    has_subs = make_subtitles(raw, ass, cam)
+                except Exception as e:
+                    log(f"{s.key}: subtitru kļūda ({e}), turpinu bez tiem")
+            logo = None
+            lc = MONT.get("logo", {})
+            if lc.get("enabled", True) and lc.get("path"):
+                pp = (BASE / lc["path"]).resolve()
+                if pp.exists():
+                    logo = pp
+            if not render_vertical(raw, out, ass if has_subs else None, logo, cam):
+                log(f"{s.key}: render kļūda, {out.name} neizdevās")
+                continue
+        finally:
+            for f in temp:
+                f.unlink(missing_ok=True)
+        if not out.exists():
+            log(f"{s.key}: pārrediģētais klips netika izveidots")
+            continue
+        data = {"chat_id": CFG["telegram"]["chat_id"],
+                "caption": (f"✏️ Pārrediģēts klips: {s.name} ({s.platform})\n"
+                            f"Jauns renderis ar pašreizējo konfigurāciju\n{s.url}"),
+                "supports_streaming": "true", "width": 1080, "height": 1920}
+        tg_upload(out, data, "video", f"{s.key} pārrediģēts")
+
+
 async def main():
     check_tools()
     if ARGS.cam_preview:
@@ -1540,6 +1610,9 @@ async def main():
         return
     if ARGS.test:
         await test_mode()
+        return
+    if ARGS.reedit:
+        await asyncio.to_thread(reedit_mode)
         return
     threading.Thread(target=cleanup_loop, daemon=True).start()
     threading.Thread(target=clips_cleanup_loop, daemon=True).start()
