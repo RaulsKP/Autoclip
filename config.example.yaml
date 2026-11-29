@@ -1,0 +1,67 @@
+# Kopē šo failu kā config.yaml un aizpildi.
+
+telegram:
+  bot_token: "123456:ABC-DEF..."   # no @BotFather
+  chat_id: "123456789"             # tavs chat id (skat. README)
+
+# Pīķa noteikšana (lieliem straumētājiem čats ir ļoti straujš, tāpēc augstāki sliekšņi)
+detection:
+  window_seconds: 10
+  baseline_seconds: 120
+  multiplier: 3.0
+  min_messages: 40          # lieliem kanāliem 40+; mazākiem samazini
+  min_baseline_rate: 1.0
+  cooldown_seconds: 90
+
+clip:
+  pre_seconds: 25
+  post_seconds: 10
+  keep_files: true
+
+quality: "720p,480p,best"
+
+# Fiksēts saraksts (vienmēr sekots). Pārbaudi, vai nosaukumi ir pareizi!
+# Šie saraksta klipo čata pīķus neatkarīgi no spēles.
+# Montāža: vertikāls 9:16 + automātiskie subtitri + tava kanāla logo
+montage:
+  vertical: true             # false = veco horizontālo 720p variantu
+  subtitles:
+    enabled: true
+    model: small             # tiny/base/small/medium (lielāks = precīzāks, lēnāks)
+    language: null           # null = automātiski; vai "en", "lv", "ru" u.c.
+    font: Arial
+    font_size: 78
+    margin_v: 520            # cik augstu no apakšas (1920 px kadrā)
+  logo:
+    enabled: true
+    path: logo.png           # ieliec savu PNG (ar caurspīdīgu fonu) blakus autoclip.py
+    width: 180               # px (kadra platums ir 1080)
+    opacity: 0.85
+    mode: rotate             # rotate = ik pa 4 s maina stūri; fixed = viens stūris
+    corner: top-right        # tikai fixed režīmam: top-left/top-right/bottom-left/bottom-right
+    rotate_seconds: 4
+
+streamers:
+  - platform: youtube
+    name: "@IShowSpeed"
+  - platform: twitch
+    name: kaicenat
+  - platform: kick
+    name: adinross
+  - platform: kick
+    name: n3on
+  # - platform: twitch
+  #   name: xqc
+
+# Automātiski pievieno Twitch straumētājus, kas spēlē GTA VI (kategorijas augša)
+# Vajag bezmaksas Twitch dev lietotni: https://dev.twitch.tv/console (Client ID + Secret)
+discovery:
+  twitch:
+    enabled: false
+    client_id: ""
+    client_secret: ""
+    game_name: "Grand Theft Auto VI"
+    # game_id: ""            # ja kategorija netiek atrasta automātiski
+    min_viewers: 5000        # ņem tikai lielākos
+    max_streamers: 8         # lai neapēd visu internetu
+    poll_seconds: 300

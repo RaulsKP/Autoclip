@@ -1,0 +1,8 @@
+requests
+websockets
+pyyaml
+pytchat
+streamlink
+yt-dlp
+faster-whisper
+opencv-python-headless>=4.8,<5
