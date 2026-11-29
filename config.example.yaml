@@ -1,59 +1,123 @@
 # Kopē šo failu kā config.yaml un aizpildi.
+# DROŠĪBA: config.yaml nedrīkst nonākt GitHub! Tokens labākais veids - vides mainīgais:
+#   telegram:
+#     bot_token: "${TELEGRAM_TOKEN}"
+# un pirms palaišanas:  set TELEGRAM_TOKEN=...   (Windows)   vai   export TELEGRAM_TOKEN=...   (Linux/macOS)
+# Vari ierakstīt tokenu arī tieši, bet tad nekad nepievieno config.yaml repozitorijam.
 
 telegram:
-  bot_token: "123456:ABC-DEF..."   # no @BotFather
-  chat_id: "123456789"             # tavs chat id (skat. README)
+  bot_token: "${TELEGRAM_TOKEN}"   # no @BotFather, vai vides mainīgais TELEGRAM_TOKEN
+  chat_id: "123456789"             # tavs chat id
 
-# Pīķa noteikšana (lieliem straumētājiem čats ir ļoti straujš, tāpēc augstāki sliekšņi)
+# Pīķa noteikšana (noklusējums; katram straumētājam var būt savs)
 detection:
   window_seconds: 10
   baseline_seconds: 120
   multiplier: 3.0
-  min_messages: 40          # lieliem kanāliem 40+; mazākiem samazini
-  min_baseline_rate: 1.0
-  cooldown_seconds: 90
+  min_messages: 50
+  min_baseline_rate: 0.5
+  cooldown_seconds: 120
+  keywords:
+    enabled: true
+    clip_min_messages: 5      # tik daudz "clip it / clip that" ziņu 10 s laikā
+    iwh_min_messages: 6       # tik daudz "I was here" ziņu 10 s laikā
+    hype_min_messages: 50     # tik daudz lmao/omg/🔥 ziņu 10 s laikā
+    glitch_min_messages: 5    # tik daudz glitch/bug/stuck/T-pose ziņu 10 s laikā
 
 clip:
-  pre_seconds: 25
-  post_seconds: 10
+  pre_seconds: 20             # sekundes PIRMS pīķa (visiem, ja straumētājam nav savu)
+  post_seconds: 40            # sekundes PĒC pīķa -> kopā ~60 s
+  max_post_seconds: 60        # tikai ja extend_while_hot ieslēgts
+  extend_while_hot: false     # true = pagarina klipu, kamēr čats vēl aktīvs
+  smart_trim: false           # true = apgriež sākumu pie notikuma (klips kļūst īsāks, ap 25 s)
+  trim_lead_seconds: 5        # cik sekundes rādīt pirms notikuma
+  trim_tail_seconds: 20       # cik sekundes rādīt pēc notikuma
+  max_concurrent_renders: 2   # cik klipu drīkst montēt vienlaikus (mazāk = mazāka CPU slodze)
   keep_files: true
+  max_age_hours: 48           # klipus vecākus par šo izdzēš
+  max_total_gb: 5             # kopējais 'clips' mapes limits
+  preset: faster              # renderēšanas ātrums: ultrafast..medium (ātrāks = mazāk gaidīšanas)
+  crf: 20                     # video kvalitāte (zemāks = labāks, lielāks fails)
 
-quality: "720p,480p,best"
+quality: "1080p60,1080p,720p60,720p,best"
 
-# Fiksēts saraksts (vienmēr sekots). Pārbaudi, vai nosaukumi ir pareizi!
-# Šie saraksta klipo čata pīķus neatkarīgi no spēles.
-# Montāža: vertikāls 9:16 + automātiskie subtitri + tava kanāla logo
+# Uztraukuma vērtējums (0-100) Telegram parakstā.
+score:
+  chat: 0.4        # čata aktivitāte / atslēgvārdi
+  audio: 0.3       # skaņas lēciens (kliedziens, smiekli)
+  speech: 0.3      # hype, glitch un lamuvārdi, ko saka runā
+  min_score: 0     # 0 = sūtīt visus klipus; piem. 40 = neveidot klipus ar zemāku vērtējumu
+
+post_text: "{name} 😭 #gta6 #{tag} #streamerclips"   # teksta paraugs, kas tiek pievienots Telegram parakstā
+wake_messages: 8              # ja "offline" straumētāja čatā ir tik ziņas 10 s laikā, pārbauda tiešraidi uzreiz
+offline_check_seconds: 300   # cik bieži pārbaudīt, vai straumētājs sācis tiešraidi
+
 montage:
-  vertical: true             # false = veco horizontālo 720p variantu
+  vertical: true
+  layout: halves             # halves = kamera augšā, spēle apakšā; split = ar atstarpēm; full = viss kadrs
+  split:
+    cam: auto                # auto = seja tiek atrasta pati; katram straumētājam var norādīt savu cam: [...]
+    cam_fallback: [0.0, 0.0, 0.22, 0.23]   # ja seju neatrod
+    cam_height: 880          # kameras bloka augstums (no 1920); pārējais ir spēle
+    game_focus_x: 0.5        # 0 = spēles kreisā mala, 0.5 = centrs, 1 = labā mala
+    auto_zoom: 3.0           # cik plaši ap seju izgriezt (auto režīmā)
+    auto_min_width: 0.18     # minimālais izgriezuma platums (auto režīmā)
   subtitles:
-    enabled: true
-    model: small             # tiny/base/small/medium (lielāks = precīzāks, lēnāks)
-    language: null           # null = automātiski; vai "en", "lv", "ru" u.c.
+    enabled: false           # izslēgti; izmanto TikTok automātiskos subtitrus
+    model: small
+    language: null
     font: Arial
-    font_size: 78
-    margin_v: 520            # cik augstu no apakšas (1920 px kadrā)
+    font_size: 88
+    gap_below_video: 40
+    karaoke: true              # aktīvais vārds iekrāsojas, kad tiek izrunāts
+    highlight_color: "#FFE600" # krāsa (RGB hex)
+    highlight_scale: 100       # 100 = bez palielināšanas; 110 = vārds nedaudz "uzlēks"
   logo:
     enabled: true
-    path: logo.png           # ieliec savu PNG (ar caurspīdīgu fonu) blakus autoclip.py
-    width: 180               # px (kadra platums ir 1080)
+    path: logo.png
+    width: 120
     opacity: 0.85
-    mode: rotate             # rotate = ik pa 4 s maina stūri; fixed = viens stūris
-    corner: top-right        # tikai fixed režīmam: top-left/top-right/bottom-left/bottom-right
-    rotate_seconds: 4
+    mode: fixed
+    corner: top-right
+  profanity:
+    censor: true
+    extra: []
+  disclaimer:
+    enabled: false
+    text: "FICTIONAL VIDEO GAME FOOTAGE - NOT REAL VIOLENCE"
+    seconds: 4
+    font_size: 34
 
+# Rinda "cam: [...]" pie straumētāja ir manuāla kameras vieta un VIENMĒR uzvar pār auto.
+# Izdzēs to rindu, ja gribi, lai kameru atrod automātiski.
+# Katram straumētājam var norādīt arī savus sliekšņus (min_messages, multiplier,
+# min_baseline_rate, pre_seconds, post_seconds, clip_min_messages u.c.).
 streamers:
   - platform: youtube
     name: "@IShowSpeed"
+    min_messages: 80
+    multiplier: 3.0
   - platform: twitch
     name: kaicenat
+    min_messages: 120
+    multiplier: 3.0
+    min_baseline_rate: 3.0
   - platform: kick
     name: adinross
+    min_messages: 70
+    multiplier: 3.0
+    min_baseline_rate: 1.5
   - platform: kick
     name: n3on
+    min_messages: 60
+    multiplier: 3.0
+    min_baseline_rate: 0.8
   # - platform: twitch
   #   name: xqc
+  #   min_messages: 80
+  #   min_baseline_rate: 2.0
 
-# Automātiski pievieno Twitch straumētājus, kas spēlē GTA VI (kategorijas augša)
+# Automātiski pievieno Twitch straumētājus, kas spēlē GTA VI (kategorijas augša).
 # Vajag bezmaksas Twitch dev lietotni: https://dev.twitch.tv/console (Client ID + Secret)
 discovery:
   twitch:
@@ -62,6 +126,6 @@ discovery:
     client_secret: ""
     game_name: "Grand Theft Auto VI"
     # game_id: ""            # ja kategorija netiek atrasta automātiski
-    min_viewers: 5000        # ņem tikai lielākos
-    max_streamers: 8         # lai neapēd visu internetu
+    min_viewers: 5000
+    max_streamers: 8
     poll_seconds: 300

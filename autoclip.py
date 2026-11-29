@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -40,12 +41,57 @@ ARGS, _ = _ap.parse_known_args()
 CFG = yaml.safe_load(Path(ARGS.config).read_text(encoding="utf-8"))
 DET = CFG["detection"]
 CLIP = CFG["clip"]
+_RENDER_SEM = threading.Semaphore(max(1, int(CLIP.get("max_concurrent_renders", 2))))
 QUALITY = CFG.get("quality", "1080p60,1080p,720p60,720p,best")
 STOP = threading.Event()
 PROCS = []
 SL = [sys.executable, "-m", "streamlink"]
 YTDLP = [sys.executable, "-m", "yt_dlp"]
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
+
+
+def _resolve_token(v) -> str:
+    """Pieļauj "${TELEGRAM_TOKEN}" veida atsauci uz vides mainīgo."""
+    v = str(v or "").strip()
+    if v.startswith("${") and v.endswith("}"):
+        return os.environ.get(v[2:-1], "")
+    return v
+
+
+_TG_TOKEN = _resolve_token(CFG.get("telegram", {}).get("bot_token", "")) or os.environ.get("TELEGRAM_TOKEN", "")
+
+
+def tg_upload(path: Path, data: dict, kind: str, label: str) -> bool:
+    """Nosūta failu uz Telegram; pārbauda atbildes saturu un mēģina vēlreiz uz 429/5xx."""
+    endpoint = "sendVideo" if kind == "video" else "sendPhoto"
+    for attempt in (1, 2):
+        try:
+            with open(path, "rb") as fh:
+                resp = requests.post(
+                    f"https://api.telegram.org/bot{_TG_TOKEN}/{endpoint}",
+                    data=data, files={kind: fh}, timeout=300,
+                )
+            try:
+                body = resp.json()
+            except Exception:
+                body = {}
+            if resp.ok and body.get("ok"):
+                log(f"{label}: nosūtīts ({resp.status_code})")
+                return True
+            desc = body.get("description") or resp.text[:200]
+            log(f"{label}: Telegram atbilde {resp.status_code}: {desc}")
+            if attempt == 1 and (resp.status_code == 429 or resp.status_code >= 500):
+                wait = int(body.get("parameters", {}).get("retry_after", 5)) if resp.status_code == 429 else 5
+                time.sleep(wait + 1)
+                continue
+            return False
+        except Exception as e:
+            log(f"{label}: Telegram kļūda: {e}")
+            if attempt == 1:
+                time.sleep(5)
+                continue
+            return False
+    return False
 
 
 def log(*a):
@@ -146,7 +192,7 @@ class Detector:
 
     def hit(self, s: Streamer, text: str = ""):
         """Reģistrē vienu čata ziņu. Ja ir pīķis, atgriež (ziņas, koeficients, iemesls)."""
-        W, B = DET["window_seconds"], DET["baseline_seconds"]
+        W, B = DET.get("window_seconds", 10), DET.get("baseline_seconds", 120)
         now = time.time()
         with self.lock:
             d = self.events[s.key]
@@ -154,16 +200,17 @@ class Detector:
             d.append(now)
             while d and d[0] < now - (W + B):
                 d.popleft()
-            # atslēgvārdu ziņas (katra ziņa skaitās vienreiz)
+            # atslēgvārdu ziņas (viena ziņa var skaitīties vairākās kategorijās)
             kw_on = KW.get("enabled", True) and text
-            if kw_on and _CLIP_RE and _CLIP_RE.search(text):
-                self.clip_ev[s.key].append(now)
-            elif kw_on and _IWH_RE and _IWH_RE.search(text):
-                self.iwh_ev[s.key].append(now)
-            elif kw_on and _GLITCH_RE and _GLITCH_RE.search(text):
-                self.glitch_ev[s.key].append(now)
-            elif kw_on and _HYPE_RE and _HYPE_RE.search(text):
-                self.hype_ev[s.key].append(now)
+            if kw_on:
+                if _CLIP_RE and _CLIP_RE.search(text):
+                    self.clip_ev[s.key].append(now)
+                if _IWH_RE and _IWH_RE.search(text):
+                    self.iwh_ev[s.key].append(now)
+                if _GLITCH_RE and _GLITCH_RE.search(text):
+                    self.glitch_ev[s.key].append(now)
+                if _HYPE_RE and _HYPE_RE.search(text):
+                    self.hype_ev[s.key].append(now)
             for dq in (self.clip_ev[s.key], self.iwh_ev[s.key], self.hype_ev[s.key],
                        self.glitch_ev[s.key]):
                 while dq and dq[0] < now - W:
@@ -171,12 +218,12 @@ class Detector:
             if now - self.first[s.key] < B / 2:  # iesilšanās
                 return None
             recent = sum(1 for t in d if t >= now - W)
-            min_msgs = s.min_messages or DET["min_messages"]
-            mult = s.multiplier or DET["multiplier"]
-            floor = s.min_baseline_rate or DET["min_baseline_rate"]
+            min_msgs = s.min_messages or DET.get("min_messages", 40)
+            mult = s.multiplier or DET.get("multiplier", 3.0)
+            floor = s.min_baseline_rate or DET.get("min_baseline_rate", 0.5)
             base_rate = max((len(d) - recent) / B, floor)
             ratio = (recent / W) / base_rate
-            cooled = now - self.last_clip[s.key] >= DET["cooldown_seconds"]
+            cooled = now - self.last_clip[s.key] >= DET.get("cooldown_seconds", 120)
             n_clip = len(self.clip_ev[s.key])
             n_iwh = len(self.iwh_ev[s.key])
             n_hype = len(self.hype_ev[s.key])
@@ -282,7 +329,7 @@ def recorder_loop(s: Streamer):
     while not STOP.is_set():
         stamp = int(time.time())
         sl = subprocess.Popen(
-            SL + ["--stdout", "--quiet", s.url, QUALITY],
+            SL + ["--stdout", "--quiet", "--twitch-disable-ads", s.url, QUALITY],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
@@ -420,8 +467,10 @@ def probe_size(path: Path):
          "-show_entries", "stream=width,height", "-of", "csv=p=0", str(path)],
         capture_output=True, text=True,
     )
-    line = next(l for l in r.stdout.splitlines() if l.strip())
-    w, h = line.strip().split(",")[:2]
+    lines = [l for l in r.stdout.splitlines() if l.strip()]
+    if r.returncode != 0 or not lines:
+        raise RuntimeError(f"ffprobe nevar nolasīt video izmēru: {path}")
+    w, h = lines[0].strip().split(",")[:2]
     return int(w), int(h)
 
 
@@ -1110,6 +1159,7 @@ def make_and_send_clip(s: Streamer, t: float, recent: int, ratio: float, reason:
     vertical = MONT.get("vertical", True)
     temp = [listfile, raw, ass, raw.with_suffix(".wav")]
     score_text = ""
+    _RENDER_SEM.acquire()
     try:
         listfile.write_text("".join(f"file '{f.resolve()}'\n" for f in chosen))
         r = subprocess.run(
@@ -1172,9 +1222,12 @@ def make_and_send_clip(s: Streamer, t: float, recent: int, ratio: float, reason:
                 log(f"{s.key}: ffmpeg render kļūda")
                 return
             log(f"{s.key}: renderēšana {time.time() - _t_render:.0f} s")
+    except Exception as e:
+        log(f"{s.key}: montāžas kļūda: {e}")
     finally:
         for f in temp:
             f.unlink(missing_ok=True)
+        _RENDER_SEM.release()
 
     if not out.exists():
         log(f"{s.key}: klips netika izveidots")
@@ -1191,19 +1244,11 @@ def make_and_send_clip(s: Streamer, t: float, recent: int, ratio: float, reason:
     post_text = str(CFG.get("post_text", "{name} 😭 #gta6 #{tag} #streamerclips")).format(
         name=s.name.lstrip("@"), tag=tag)
     caption = f"🔥 {s.name} ({s.platform})\n{info}\n📝 {post_text}\n{s.url}"
-    try:
-        data = {"chat_id": CFG["telegram"]["chat_id"], "caption": caption,
-                "supports_streaming": "true"}
-        if vertical:
-            data.update({"width": 1080, "height": 1920})
-        with open(out, "rb") as fh:
-            resp = requests.post(
-                f"https://api.telegram.org/bot{CFG['telegram']['bot_token']}/sendVideo",
-                data=data, files={"video": fh}, timeout=300,
-            )
-        log(f"{s.key}: nosūtīts ({resp.status_code})")
-    except Exception as e:
-        log(f"{s.key}: Telegram kļūda: {e}")
+    data = {"chat_id": CFG["telegram"]["chat_id"], "caption": caption,
+            "supports_streaming": "true"}
+    if vertical:
+        data.update({"width": 1080, "height": 1920})
+    tg_upload(out, data, "video", s.key)
     if not CLIP.get("keep_files", True):
         out.unlink(missing_ok=True)
 
@@ -1411,8 +1456,9 @@ def check_tools():
     if importlib.util.find_spec("streamlink") is None:
         log("KĻŪDA: streamlink nav uzstādīts. Palaid: pip install -r requirements.txt")
         ok = False
-    if "IELIEC" in str(CFG["telegram"]["bot_token"]):
-        log("KĻŪDA: config.yaml nav ierakstīts Telegram bota tokens.")
+    if not _TG_TOKEN:
+        log("KĻŪDA: nav Telegram bota tokena. Ieliec to config.yaml (telegram.bot_token) "
+            "vai vides mainīgajā TELEGRAM_TOKEN un config.yaml raksti \"${TELEGRAM_TOKEN}\".")
         ok = False
     if not ok:
         sys.exit(1)
@@ -1450,7 +1496,7 @@ def cam_preview_mode():
         tmp = CLIPS / f"campreview_{s.key}.ts"
         img = CLIPS / f"campreview_{s.key}.png"
         sl = subprocess.Popen(
-            SL + ["--stdout", "--quiet", s.url, QUALITY],
+            SL + ["--stdout", "--quiet", "--twitch-disable-ads", s.url, QUALITY],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         )
         try:
@@ -1480,15 +1526,10 @@ def cam_preview_mode():
         if not img.exists():
             log(f"{s.key}: kadrs netika izveidots")
             continue
-        with open(img, "rb") as fh:
-            r = requests.post(
-                f"https://api.telegram.org/bot{CFG['telegram']['bot_token']}/sendPhoto",
-                data={"chat_id": CFG["telegram"]["chat_id"],
-                      "caption": (f"{s.key}: cam = [{x}, {y}, {w}, {h}] (x, y, platums, augstums)"
-                                  f"\nauto: {_CAM_NOTE['v'] or 'nav izmantots'}")},
-                files={"photo": fh}, timeout=60,
-            )
-        log(f"{s.key}: priekšskatījums nosūtīts ({r.status_code})")
+        tg_upload(img, {"chat_id": CFG["telegram"]["chat_id"],
+                        "caption": (f"{s.key}: cam = [{x}, {y}, {w}, {h}] (x, y, platums, augstums)"
+                                    f"\nauto: {_CAM_NOTE['v'] or 'nav izmantots'}")},
+                  "photo", f"{s.key} priekšskatījums")
         img.unlink(missing_ok=True)
 
 

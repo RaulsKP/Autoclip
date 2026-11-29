@@ -1,0 +1,7 @@
+config.yaml
+buffer/
+clips/
+models/
+__pycache__/
+*.py[cod]
+*.log
